@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+launcher="$(readlink -f -- "${BASH_SOURCE[0]}")"
+runtime="$(cd -- "$(dirname -- "$launcher")/.." && pwd)"
+niri="$runtime/../tonantzintla-experiments/niri-tonantzintla"
+if [[ ! -x "$niri" ]]; then
+    niri="$runtime/.tonantzintla-install/niri-tonantzintla"
+fi
+
+stock=/usr/bin/niri
+if [[ -x "$niri" && "$("$stock" --version 2>/dev/null)" == "niri 26.04 "* ]] &&
+    "$niri" --version >/dev/null 2>&1; then
+    export NIRI_DIRECTIONAL_CURSOR=1
+    exec "$niri" "$@"
+fi
+
+exec "$stock" "$@"

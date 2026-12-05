@@ -1,0 +1,616 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index b03ba15..5e47e6c 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -2281,6 +2281,7 @@ dependencies = [
+  "serde_json",
+  "smithay",
+  "smithay-drm-extras",
++ "tempfile",
+  "tracing",
+  "tracing-subscriber",
+  "tracy-client",
+diff --git a/Cargo.toml b/Cargo.toml
+index fa7164e..c470cfc 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -91,6 +91,7 @@ serde.workspace = true
+ serde_json.workspace = true
+ smithay-drm-extras.workspace = true
+ tracing-subscriber.workspace = true
++tempfile = "3.27.0"
+ tracing.workspace = true
+ tracy-client.workspace = true
+ wayland-backend = "0.3.15"
+diff --git a/niri-ipc/src/lib.rs b/niri-ipc/src/lib.rs
+index 0aa3cb4..3595bd2 100644
+--- a/niri-ipc/src/lib.rs
++++ b/niri-ipc/src/lib.rs
+@@ -65,6 +65,11 @@ pub mod state;
+ #[derive(Debug, Serialize, Deserialize, Clone)]
+ #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+ pub enum Request {
++    /// Read or change Tonantzintla's directional cursor preference.
++    DirectionalCursor {
++        /// Set the persistent preference when present. Omit to read the live state.
++        enabled: Option<bool>,
++    },
+     /// Request the version string for the running niri instance.
+     Version,
+     /// Request information about connected outputs.
+@@ -137,6 +142,8 @@ pub type Reply = Result<Response, String>;
+ pub enum Response {
+     /// A request that does not need a response was handled successfully.
+     Handled,
++    /// Whether the directional cursor is active in this session.
++    DirectionalCursor(bool),
+     /// The version string for the running niri instance.
+     Version(String),
+     /// Information about connected outputs.
+diff --git a/src/backend/winit.rs b/src/backend/winit.rs
+index a9bcc51..099d1cd 100644
+--- a/src/backend/winit.rs
++++ b/src/backend/winit.rs
+@@ -37,6 +37,10 @@ pub struct Winit {
+ }
+
+ impl Winit {
++    pub fn set_host_cursor_visible(&self, visible: bool) {
++        self.backend.window().set_cursor_visible(visible);
++    }
++
+     pub fn new(
+         config: Rc<RefCell<Config>>,
+         event_loop: LoopHandle<State>,
+@@ -49,6 +53,9 @@ impl Winit {
+             .with_title("niri")
+             .with_name("niri", "");
+         let (backend, winit) = winit::init_from_attributes(builder)?;
++        if crate::cursor::directional_preference::initial_enabled() {
++            backend.window().set_cursor_visible(false);
++        }
+
+         let output = Output::new(
+             "winit".to_string(),
+diff --git a/src/cursor.rs b/src/cursor.rs
+index a856de9..c0f0cc1 100644
+--- a/src/cursor.rs
++++ b/src/cursor.rs
+@@ -15,6 +15,11 @@ use smithay::wayland::compositor::with_states;
+ use xcursor::parser::{parse_xcursor, Image};
+ use xcursor::CursorTheme;
+
++pub(crate) mod directional_preference;
++mod heading;
++mod rotating;
++pub use rotating::RotatingCursor;
++
+ /// Some default looking `left_ptr` icon.
+ static FALLBACK_CURSOR_DATA: &[u8] = include_bytes!("../resources/cursor.rgba");
+
+diff --git a/src/cursor/directional_preference.rs b/src/cursor/directional_preference.rs
+new file mode 100644
+index 0000000..0fd0f88
+--- /dev/null
++++ b/src/cursor/directional_preference.rs
+@@ -0,0 +1,51 @@
++use std::fs;
++use std::io::{self, Write};
++use std::path::PathBuf;
++
++use anyhow::{Context, Result};
++use directories::BaseDirs;
++use tempfile::NamedTempFile;
++
++fn path() -> Result<PathBuf> {
++    let base = BaseDirs::new().context("could not locate the user config directory")?;
++    Ok(base
++        .config_dir()
++        .join("tonantzintla")
++        .join("directional-cursor"))
++}
++
++pub(crate) fn initial_enabled() -> bool {
++    let fallback =
++        std::env::var_os("NIRI_DIRECTIONAL_CURSOR").as_deref() == Some(std::ffi::OsStr::new("1"));
++    match path().and_then(|path| Ok(fs::read_to_string(path)?)) {
++        Ok(value) => match value.trim() {
++            "on" => true,
++            "off" => false,
++            _ => fallback,
++        },
++        Err(error) => {
++            if !error
++                .downcast_ref::<io::Error>()
++                .is_some_and(|err| err.kind() == io::ErrorKind::NotFound)
++            {
++                warn!("could not read directional cursor preference: {error:#}");
++            }
++            fallback
++        }
++    }
++}
++
++pub(crate) fn save(enabled: bool) -> Result<()> {
++    let path = path()?;
++    let parent = path
++        .parent()
++        .context("the cursor preference has no config directory")?;
++    fs::create_dir_all(parent).context("could not create the cursor preference directory")?;
++    let mut staged =
++        NamedTempFile::new_in(parent).context("could not stage the cursor preference")?;
++    staged.write_all(if enabled { b"on\n" } else { b"off\n" })?;
++    staged
++        .persist(path)
++        .context("could not save the directional cursor preference")?;
++    Ok(())
++}
+diff --git a/src/cursor/heading.rs b/src/cursor/heading.rs
+new file mode 100644
+index 0000000..cfb7ece
+--- /dev/null
++++ b/src/cursor/heading.rs
+@@ -0,0 +1,122 @@
++use std::f64::consts::{PI, TAU};
++use std::time::Instant;
++
++const EASE_SECONDS: f64 = 0.044;
++const ANGLE_EPSILON: f64 = 0.003;
++
++pub(super) struct Heading {
++    from: f64,
++    target: f64,
++    started: Instant,
++    anchor: Option<(f64, f64)>,
++}
++
++impl Heading {
++    pub fn new(angle: f64) -> Self {
++        Self {
++            from: angle,
++            target: angle,
++            started: Instant::now(),
++            anchor: None,
++        }
++    }
++
++    pub fn reset(&mut self) {
++        self.anchor = None;
++    }
++
++    pub fn advance(&mut self, from: (f64, f64), to: (f64, f64), now: Instant) {
++        if from == to {
++            return;
++        }
++        let (x, y) = *self.anchor.get_or_insert(from);
++        let (dx, dy) = (to.0 - x, to.1 - y);
++        if dx.hypot(dy) < 0.8 {
++            return;
++        }
++        self.anchor = Some(to);
++
++        let target = dy.atan2(dx);
++        if shortest_turn(self.target, target).abs() < ANGLE_EPSILON {
++            return;
++        }
++
++        self.from = self.angle(now);
++        self.target = target;
++        self.started = now;
++    }
++
++    pub fn angle(&self, now: Instant) -> f64 {
++        let turn = shortest_turn(self.from, self.target);
++        let decay = self.decay(now);
++        if (turn * decay).abs() <= ANGLE_EPSILON {
++            self.target
++        } else {
++            self.from + turn * (1. - decay)
++        }
++    }
++
++    pub fn is_animating(&self, now: Instant) -> bool {
++        shortest_turn(self.from, self.target).abs() * self.decay(now) > ANGLE_EPSILON
++    }
++
++    fn decay(&self, now: Instant) -> f64 {
++        (-now.saturating_duration_since(self.started).as_secs_f64() / EASE_SECONDS).exp()
++    }
++}
++
++fn shortest_turn(from: f64, to: f64) -> f64 {
++    (to - from + PI).rem_euclid(TAU) - PI
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use std::time::{Duration, Instant};
++
++    #[test]
++    fn a_fast_motion_eases_then_finishes_without_more_input() {
++        let now = Instant::now();
++        let mut heading = Heading::new(0.);
++        heading.advance((0., 0.), (0., 100.), now);
++        assert_eq!(heading.angle(now), 0.);
++        let first_frame = heading.angle(now + Duration::from_millis(16));
++        assert!((0.30..0.60).contains(&first_frame));
++        assert!(heading.is_animating(now + Duration::from_millis(64)));
++        let final_frame = now + Duration::from_millis(280);
++        assert_eq!(heading.angle(final_frame), PI / 2.);
++        assert!(!heading.is_animating(final_frame));
++    }
++
++    #[test]
++    fn retargeting_keeps_the_rendered_angle_continuous() {
++        let now = Instant::now();
++        let mut heading = Heading::new(0.);
++        heading.advance((0., 0.), (0., 20.), now);
++        let next = now + Duration::from_millis(24);
++        let before = heading.angle(next);
++        heading.advance((0., 20.), (-40., 20.), next);
++        assert_eq!(before, heading.angle(next));
++        assert!(heading.angle(next + Duration::from_millis(16)) > before);
++    }
++
++    #[test]
++    fn shortest_arc_crosses_the_angle_boundary() {
++        let now = Instant::now();
++        let mut heading = Heading::new(3.10);
++        heading.advance((0., 0.), (-20., -1.), now);
++        let change = shortest_turn(3.10, heading.angle(now + Duration::from_millis(45)));
++        assert!((0.02..0.10).contains(&change));
++    }
++
++    #[test]
++    fn small_jitter_and_warps_do_not_retarget_the_arrow() {
++        let now = Instant::now();
++        let mut heading = Heading::new(0.);
++        heading.advance((0., 0.), (0., 0.3), now);
++        heading.reset();
++        heading.advance((400., 700.), (400., 700.), now);
++        assert_eq!(heading.angle(now + Duration::from_secs(1)), 0.);
++        assert!(!heading.is_animating(now));
++    }
++}
+diff --git a/src/cursor/rotating.rs b/src/cursor/rotating.rs
+new file mode 100644
+index 0000000..2c5dff6
+--- /dev/null
++++ b/src/cursor/rotating.rs
+@@ -0,0 +1,159 @@
++use std::cell::RefCell;
++use std::collections::HashMap;
++use std::f64::consts::PI;
++use std::rc::Rc;
++use std::time::Instant;
++
++use anyhow::Result;
++use pangocairo::cairo::{Context, Format, ImageSurface, Operator};
++use smithay::backend::allocator::Fourcc;
++use smithay::backend::renderer::element::memory::MemoryRenderBuffer;
++use smithay::utils::{Logical, Point, Rectangle, Transform};
++use xcursor::parser::Image;
++
++use super::heading::Heading;
++use super::{CursorManager, XCursor};
++
++struct Texture {
++    cursor: Rc<XCursor>,
++    original_heading: f64,
++    hotspot: i32,
++    extent: i32,
++    buffer: MemoryRenderBuffer,
++    painted: Option<(usize, f64)>,
++}
++
++pub struct RotatingCursor {
++    heading: Heading,
++    textures: RefCell<HashMap<i32, Texture>>,
++}
++
++impl RotatingCursor {
++    pub fn new(cursor_manager: &CursorManager) -> Self {
++        let cursor = cursor_manager.get_default_cursor(1);
++        Self {
++            heading: Heading::new(artwork_heading(&cursor.frames()[0])),
++            textures: RefCell::default(),
++        }
++    }
++
++    pub fn advance(&mut self, from: Point<f64, Logical>, to: Point<f64, Logical>) {
++        self.heading
++            .advance((from.x, from.y), (to.x, to.y), Instant::now());
++    }
++
++    pub fn is_animating(&self, now: Instant) -> bool {
++        self.heading.is_animating(now)
++    }
++
++    pub fn reset(&mut self) {
++        self.heading.reset();
++    }
++
++    pub fn frame(
++        &self,
++        cursor: &Rc<XCursor>,
++        index: usize,
++        scale: i32,
++    ) -> Result<(Point<f64, Logical>, MemoryRenderBuffer)> {
++        let heading = self.heading.angle(Instant::now());
++        let mut textures = self.textures.borrow_mut();
++        let texture = textures
++            .entry(scale)
++            .or_insert_with(|| Texture::new(Rc::clone(cursor), scale));
++        if !Rc::ptr_eq(cursor, &texture.cursor) {
++            *texture = Texture::new(Rc::clone(cursor), scale);
++        }
++
++        let angle = heading - texture.original_heading;
++        if texture.painted != Some((index, angle)) {
++            texture.paint(index, angle)?;
++        }
++        let hotspot = f64::from(texture.hotspot) / f64::from(scale);
++        Ok(((hotspot, hotspot).into(), texture.buffer.clone()))
++    }
++}
++
++impl Texture {
++    fn new(cursor: Rc<XCursor>, scale: i32) -> Self {
++        let mut radius = 0.;
++        for image in cursor.frames() {
++            let width = image.xhot.max(image.width.saturating_sub(image.xhot));
++            let height = image.yhot.max(image.height.saturating_sub(image.yhot));
++            radius = f64::max(radius, f64::from(width).hypot(f64::from(height)));
++        }
++        // Round the center and dimensions to logical pixels at this scale.
++        let hotspot = ((radius + 2.) / f64::from(scale)).ceil() as i32 * scale;
++        let extent = 2 * hotspot + scale;
++        let buffer = MemoryRenderBuffer::new(
++            Fourcc::Argb8888,
++            (extent, extent),
++            scale,
++            Transform::Normal,
++            None,
++        );
++        let original_heading = artwork_heading(&cursor.frames()[0]);
++        Self {
++            cursor,
++            original_heading,
++            hotspot,
++            extent,
++            buffer,
++            painted: None,
++        }
++    }
++
++    fn paint(&mut self, index: usize, angle: f64) -> Result<()> {
++        let frame = &self.cursor.frames()[index];
++        let width = frame.width as i32;
++        let height = frame.height as i32;
++        // Use the same premultiplied pixel layout as the ordinary XCursor renderer.
++        let source = ImageSurface::create_for_data(
++            frame.pixels_rgba.clone(),
++            Format::ARgb32,
++            width,
++            height,
++            width * 4,
++        )?;
++
++        let extent = self.extent;
++        let mut target = self.buffer.render();
++        target.draw(|bytes| -> Result<_> {
++            let surface = ImageSurface::create(Format::ARgb32, extent, extent)?;
++            let cr = Context::new(&surface)?;
++            cr.translate(f64::from(self.hotspot) + 0.5, f64::from(self.hotspot) + 0.5);
++            cr.rotate(angle);
++            cr.set_operator(Operator::Source);
++            cr.set_source_surface(
++                &source,
++                -f64::from(frame.xhot) - 0.5,
++                -f64::from(frame.yhot) - 0.5,
++            )?;
++            cr.paint()?;
++            drop(cr);
++            surface.with_data(|pixels| bytes.copy_from_slice(pixels))?;
++            Ok(vec![Rectangle::from_size((extent, extent).into())])
++        })?;
++        self.painted = Some((index, angle));
++        Ok(())
++    }
++}
++
++fn artwork_heading(frame: &Image) -> f64 {
++    let mut x = 0.;
++    let mut y = 0.;
++    let mut weight = 0.;
++    for (index, pixel) in frame.pixels_rgba.chunks_exact(4).enumerate() {
++        let alpha = f64::from(pixel[3]);
++        x += (f64::from(frame.xhot) - (index % frame.width as usize) as f64) * alpha;
++        y += (f64::from(frame.yhot) - (index / frame.width as usize) as f64) * alpha;
++        weight += alpha;
++    }
++
++    // In a normal arrow the click point is at its tip. Centered artwork has no reliable direction.
++    if x.hypot(y) > weight {
++        y.atan2(x)
++    } else {
++        -3. * PI / 4.
++    }
++}
+diff --git a/src/input/mod.rs b/src/input/mod.rs
+index f1ad493..ed55367 100644
+--- a/src/input/mod.rs
++++ b/src/input/mod.rs
+@@ -2630,6 +2630,10 @@ impl State {
+             }
+         }
+
++        if let Some(rotating) = &mut self.niri.rotating_cursor {
++            rotating.advance(pos, pointer.current_location());
++        }
++
+         // Redraw to update the cursor position.
+         // FIXME: redraw only outputs overlapping the cursor.
+         self.niri.queue_redraw_all();
+@@ -2654,6 +2658,7 @@ impl State {
+         let serial = SERIAL_COUNTER.next_serial();
+
+         let pointer = self.niri.seat.get_pointer().unwrap();
++        let previous_pos = pointer.current_location();
+
+         if let Some(output) = self.niri.screenshot_ui.selection_output() {
+             let geom = self.niri.global_space.output_geometry(output).unwrap();
+@@ -2728,6 +2733,10 @@ impl State {
+             }
+         }
+
++        if let Some(rotating) = &mut self.niri.rotating_cursor {
++            rotating.advance(previous_pos, pointer.current_location());
++        }
++
+         // Redraw to update the cursor position.
+         // FIXME: redraw only outputs overlapping the cursor.
+         self.niri.queue_redraw_all();
+diff --git a/src/ipc/server.rs b/src/ipc/server.rs
+index db71da6..a5f33bc 100644
+--- a/src/ipc/server.rs
++++ b/src/ipc/server.rs
+@@ -272,6 +272,20 @@ async fn process(ctx: &ClientCtx, request: Request) -> Reply {
+     let response = match request {
+         Request::ReturnError => return Err(String::from("example compositor error")),
+         Request::Version => Response::Version(version()),
++        Request::DirectionalCursor { enabled } => {
++            let (tx, rx) = async_channel::bounded(1);
++            ctx.event_loop.insert_idle(move |state| {
++                let result = state
++                    .directional_cursor(enabled)
++                    .map_err(|err| format!("{err:#}"));
++                let _ = tx.send_blocking(result);
++            });
++            let enabled = rx
++                .recv()
++                .await
++                .map_err(|_| "could not read the directional cursor state".to_owned())??;
++            Response::DirectionalCursor(enabled)
++        }
+         Request::Outputs => {
+             let ipc_outputs = ctx.ipc_outputs.lock().unwrap().clone();
+             let outputs = ipc_outputs.values().cloned().map(|o| (o.name.clone(), o));
+diff --git a/src/niri.rs b/src/niri.rs
+index ec40e01..0193c60 100644
+--- a/src/niri.rs
++++ b/src/niri.rs
+@@ -117,7 +117,9 @@ use crate::a11y::A11y;
+ use crate::animation::Clock;
+ use crate::backend::tty::SurfaceDmabufFeedback;
+ use crate::backend::{Backend, Headless, RenderResult, Tty, Winit};
+-use crate::cursor::{CursorManager, CursorTextureCache, RenderCursor, XCursor};
++use crate::cursor::{
++    CursorManager, CursorTextureCache, RenderCursor, RotatingCursor, XCursor, directional_preference,
++};
+ #[cfg(feature = "dbus")]
+ use crate::dbus::freedesktop_locale1::Locale1ToNiri;
+ #[cfg(feature = "dbus")]
+@@ -339,6 +341,7 @@ pub struct Niri {
+
+     pub cursor_manager: CursorManager,
+     pub cursor_texture_cache: CursorTextureCache,
++    pub rotating_cursor: Option<RotatingCursor>,
+     pub cursor_shape_manager_state: CursorShapeManagerState,
+     pub dnd_icon: Option<DndIcon>,
+     /// Contents under pointer.
+@@ -844,6 +847,21 @@ impl State {
+         }
+     }
+
++    pub fn directional_cursor(&mut self, enabled: Option<bool>) -> anyhow::Result<bool> {
++        if let Some(enabled) = enabled {
++            directional_preference::save(enabled)?;
++            if enabled != self.niri.rotating_cursor.is_some() {
++                self.niri.rotating_cursor =
++                    enabled.then(|| RotatingCursor::new(&self.niri.cursor_manager));
++                if let Backend::Winit(winit) = &mut self.backend {
++                    winit.set_host_cursor_visible(!enabled);
++                }
++                self.niri.queue_redraw_all();
++            }
++        }
++        Ok(self.niri.rotating_cursor.is_some())
++    }
++
+     pub fn move_cursor(&mut self, location: Point<f64, Logical>) {
+         let mut under = match self.niri.pointer_visibility {
+             PointerVisibility::Disabled => PointContents::default(),
+@@ -873,6 +891,9 @@ impl State {
+             },
+         );
+         pointer.frame(self);
++        if let Some(rotating) = &mut self.niri.rotating_cursor {
++            rotating.reset();
++        }
+
+         self.niri.maybe_activate_pointer_constraint();
+
+@@ -2569,6 +2590,8 @@ impl Niri {
+             is_fdo_idle_inhibited: Arc::new(AtomicBool::new(false)),
+             keyboard_shortcuts_inhibiting_surfaces: HashMap::new(),
+             xkb_from_locale1: None,
++            rotating_cursor: directional_preference::initial_enabled()
++                .then(|| RotatingCursor::new(&cursor_manager)),
+             cursor_manager,
+             cursor_texture_cache: Default::default(),
+             cursor_shape_manager_state,
+@@ -3727,11 +3750,30 @@ impl Niri {
+                 cursor,
+             } => {
+                 let (idx, frame) = cursor.frame(self.start_time.elapsed().as_millis() as u32);
+-                let hotspot = XCursor::hotspot(frame).to_logical(scale);
+-                let pointer_pos =
+-                    (pointer_pos - hotspot.to_f64()).to_physical_precise_round(output_scale);
++                let rotated = self.rotating_cursor.as_ref().and_then(|rotating| {
++                    if self.tablet_cursor_location.is_some()
++                        || !matches!(
++                            self.cursor_manager.cursor_image(),
++                            CursorImageStatus::Named(CursorIcon::Default)
++                        )
++                    {
++                        return None;
++                    }
++                    match rotating.frame(&cursor, idx, scale) {
++                        Ok(frame) => Some(frame),
++                        Err(err) => {
++                            warn!("error rotating cursor texture: {err:?}");
++                            None
++                        }
++                    }
++                });
++                let (hotspot, texture) = rotated.unwrap_or_else(|| {
++                    let hotspot = XCursor::hotspot(frame).to_logical(scale).to_f64();
++                    let texture = self.cursor_texture_cache.get(icon, scale, &cursor, idx);
++                    (hotspot, texture)
++                });
++                let pointer_pos = (pointer_pos - hotspot).to_physical_precise_round(output_scale);
+
+-                let texture = self.cursor_texture_cache.get(icon, scale, &cursor, idx);
+                 match MemoryRenderBufferRenderElement::from_buffer(
+                     renderer,
+                     pointer_pos,
+@@ -4608,6 +4650,17 @@ impl Niri {
+                 .cursor_manager
+                 .is_current_cursor_animated(output.current_scale().integer_scale());
+
++            state.unfinished_animations_remain |= self.pointer_visibility.is_visible()
++                && self.tablet_cursor_location.is_none()
++                && matches!(
++                    self.cursor_manager.cursor_image(),
++                    CursorImageStatus::Named(CursorIcon::Default)
++                )
++                && self
++                    .rotating_cursor
++                    .as_ref()
++                    .is_some_and(|cursor| cursor.is_animating(Instant::now()));
++
+             // Also check layer surfaces.
+             if !state.unfinished_animations_remain {
+                 state.unfinished_animations_remain |= layer_map_for_output(output)

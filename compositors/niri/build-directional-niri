@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+destination="${1:?expected the destination for the patched niri executable}"
+recipe="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+version=v26.04
+revision=8ed0da44d974c32c6877d2f4630c314da0717ecb
+
+for command in git cargo cc pkg-config clang; do
+    if ! command -v "$command" >/dev/null; then
+        printf 'Building directional Niri requires %s.\n' "$command" >&2
+        exit 1
+    fi
+done
+
+build_dir="$(mktemp -d)"
+trap 'rm -rf -- "$build_dir"' EXIT
+git clone --depth 1 --branch "$version" https://github.com/niri-wm/niri.git "$build_dir/source"
+if [[ "$(git -C "$build_dir/source" rev-parse HEAD)" != "$revision" ]]; then
+    printf 'Niri %s does not match the pinned revision %s.\n' "$version" "$revision" >&2
+    exit 1
+fi
+git -C "$build_dir/source" apply "$recipe/directional-cursor.patch"
+CARGO_PROFILE_RELEASE_DEBUG=0 cargo build --locked --release --bin niri \
+    --manifest-path "$build_dir/source/Cargo.toml" --target-dir "$build_dir/target"
+"$build_dir/target/release/niri" --version
+install -m 0755 "$build_dir/target/release/niri" "$destination"

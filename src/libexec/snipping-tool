@@ -1,0 +1,119 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+script_dir="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+state_home="${XDG_STATE_HOME:-${HOME}/.local/state}"
+state_dir="${state_home}/tonantzintla"
+pid_file="${state_dir}/recording.pid"
+recording_file="${state_dir}/recording.output"
+picture_dir="${HOME}/Pictures/Screenshots"
+video_dir="${HOME}/Videos/Tonantzintla Captures"
+
+notify_user() {
+    local summary="$1"
+    local body="$2"
+    if [[ -x "${script_dir}/tonantzintla-notify" ]]; then
+        "${script_dir}/tonantzintla-notify" "$summary" "$body" >/dev/null 2>&1 || true
+    elif command -v notify-send >/dev/null 2>&1; then
+        notify-send -a "Tonantzintla Optics" "$summary" "$body"
+    fi
+}
+
+fail_missing() {
+    local missing=()
+    for dependency in "$@"; do
+        command -v "$dependency" >/dev/null 2>&1 || missing+=("$dependency")
+    done
+    if (( ${#missing[@]} > 0 )); then
+        notify_user "Optics unavailable" "Missing: ${missing[*]}"
+        exit 1
+    fi
+}
+
+select_geometry() {
+    slurp \
+        -d \
+        -b '#080910a8' \
+        -c '#a99cffff' \
+        -s '#a99cff2e' \
+        -B '#10121df2' \
+        -F 'JetBrains Mono' \
+        -w 3
+}
+
+capture_image() {
+    local scope="$1"
+    local action="$2"
+    fail_missing grim
+    [[ "$scope" == "region" ]] && fail_missing slurp
+    [[ "$action" == "copy" ]] && fail_missing wl-copy
+    [[ "$action" == "edit" ]] && fail_missing satty wl-copy
+
+    local geometry=""
+    if [[ "$scope" == "region" ]]; then
+        geometry="$(select_geometry)" || exit 0
+        [[ -n "$geometry" ]] || exit 0
+    fi
+
+    mkdir -p -- "$picture_dir"
+    local output="${picture_dir}/Screenshot_$(date +%Y-%m-%d-%H%M%S).png"
+
+    if [[ "$action" == "copy" ]]; then
+        if [[ -n "$geometry" ]]; then
+            grim -g "$geometry" - | wl-copy --type image/png
+        else
+            grim - | wl-copy --type image/png
+        fi
+        notify_user "Snip copied" "Image is ready on the clipboard"
+        return
+    fi
+
+    if [[ "$action" == "edit" ]]; then
+        local temp_base="${XDG_RUNTIME_DIR:-$state_dir}"
+        mkdir -m 0700 -p -- "$temp_base"
+        temporary_capture="$(umask 077 && mktemp "$temp_base/tonantzintla-snip.XXXXXX.png")"
+        trap 'rm -f -- "${temporary_capture:-}"' EXIT
+        if [[ -n "$geometry" ]]; then
+            grim -g "$geometry" "$temporary_capture"
+        else
+            grim "$temporary_capture"
+        fi
+        satty --filename "$temporary_capture" --output-filename "$output" \
+            --copy-command wl-copy
+        return
+    fi
+
+    if [[ -n "$geometry" ]]; then
+        grim -g "$geometry" "$output"
+    else
+        grim "$output"
+    fi
+    notify_user "Capture archived" "$output"
+}
+
+mode="${1:---region-copy}"
+case "$mode" in
+    --region-copy) capture_image region copy ;;
+    --region-save) capture_image region save ;;
+    --region-edit) capture_image region edit ;;
+    --full|--full-copy) capture_image full copy ;;
+    --full-save) capture_image full save ;;
+    --full-edit) capture_image full edit ;;
+    --record-start) shift; exec python3 "${script_dir}/capture-state.py" start "$@" ;;
+    --record-stop) exec python3 "${script_dir}/capture-state.py" stop ;;
+    --record-status-json) exec python3 "${script_dir}/capture-state.py" status ;;
+    --record-status) python3 "${script_dir}/capture-state.py" status | python3 -c 'import json,sys; print(json.load(sys.stdin).get("state", "idle"))' ;;
+    --open-captures)
+        mkdir -p -- "$picture_dir"
+        xdg-open "$picture_dir"
+        ;;
+    --open-recordings)
+        mkdir -p -- "$video_dir"
+        xdg-open "$video_dir"
+        ;;
+    *)
+        printf 'usage: %s [--region-copy|--region-save|--region-edit|--full-copy|--full-save|--full-edit|--record-start|--record-stop|--record-status]\n' "$0" >&2
+        exit 2
+        ;;
+esac
