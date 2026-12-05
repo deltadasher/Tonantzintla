@@ -1,0 +1,18 @@
+{
+    "KPackageStructure": "Plasma/Applet",
+    "KPlugin": {
+        "Authors": [
+            {
+                "Name": "Tonantzintla Contributors"
+            }
+        ],
+        "Category": "System Information",
+        "Description": "Inverted audio and battery status pills with tactile slider popup",
+        "Icon": "audio-volume-high",
+        "Id": "org.tonantzintla.status",
+        "License": "GPL-3.0-or-later",
+        "Name": "Tonantzintla Status",
+        "Version": "1.2.0"
+    },
+    "X-Plasma-API-Minimum-Version": "6.0"
+}
