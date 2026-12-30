@@ -1,7 +1,7 @@
 #version 440
 // Tonantzintla glass: an analytic curved interface over a bounded wallpaper still.
 // Original implementation. Optical mechanisms reviewed against Serpantinum's
-// LiquidGlass/WallpaperBlur; see docs/liquid-glass-correction.md for provenance.
+// LiquidGlass/WallpaperBlur. See README.md in this directory for sources.
 layout(location=0) in vec2 qt_TexCoord0;
 layout(location=0) out vec4 fragColor;
 layout(std140,binding=0) uniform buf {

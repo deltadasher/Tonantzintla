@@ -60,7 +60,7 @@ measurement, including Niri and any transient helpers.
 ## Bar and panel liquid glass
 
 `LiquidSurface.qml` and `liquid-surface.frag` implement optional wallpaper-based
-bar/panel glass. The October 29 correction uses curved normals, ray refraction,
+bar/panel glass. The shader uses curved normals, ray refraction,
 local-pixel frost, color dispersion and angle-dependent reflection. Its image
 request is bounded at 1024 × 1024 and enables mipmaps. No frame timer is added.
 
@@ -70,5 +70,7 @@ Build the source and shipped output together (modern OpenGL/ES variants):
 /usr/lib/qt6/bin/qsb --glsl '150,300 es,330' --hlsl 50 --msl 12 -o liquid-surface.frag.qsb liquid-surface.frag
 ```
 
-See `docs/liquid-glass-correction.md` in the source checkout for provenance,
-comparison evidence and verification boundaries.
+The shader was written independently. Design references include Serpantinum’s
+[LiquidGlass.qml](https://github.com/ilyamiro/serpantinum/blob/a62f82500a68f8c6026309dcf035bab347ec5ff0/src/quickshell/reusables/display/LiquidGlass.qml),
+[liquid_glass.frag](https://github.com/ilyamiro/serpantinum/blob/a62f82500a68f8c6026309dcf035bab347ec5ff0/src/assets/shaders/effects/liquid_glass.frag)
+and [WallpaperBlur.qml](https://github.com/ilyamiro/serpantinum/blob/a62f82500a68f8c6026309dcf035bab347ec5ff0/src/quickshell/reusables/display/WallpaperBlur.qml).

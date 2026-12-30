@@ -11,15 +11,3 @@ Open **Settings → Appearance → Theme studio** for global colors and Ephemeri
 Glass uses one bounded cached image per URL/size in Qt's image cache, direct shader draws, fixed texture reads and no frame timer, screen capture, extra daemon or polling loop. Closing a surface releases its shader/image loaders. Matrix digits use the existing clock and introduce no additional clock service. These are design/lifecycle properties, not a performance benchmark.
 
 Palette generation uses Matugen's dry-run JSON output for the shell. It does not rewrite external application themes. Cache identity includes light/dark mode, source and seed. Failed or superseded jobs cannot commit a new source color.
-
-The current owner request explicitly permits optional glass instrument backings, superseding the older opaque-only recommendation in the dated surface audit. Classic remains available. Parallax retains its open orbit; no desktop background widgets or telemetry are added.
-
-## Visual research
-
-Serpantinum's [configuration reference](https://serpantinum.dev/configure/) documents light/dark Matugen generation, corner radius, workspace faces, clock faces and bar composition. The local Serpantinum visual index separately records pinned LiquidGlass, lens, fillet and media implementations. This implementation borrows mechanisms and uses original QML/shader work; it does not copy upstream branding or claim complete visual parity.
-
-Other indexed mechanisms remain distinct: existing Tonantzintla control lenses and elastic toggles were not counted as new; joined fillets, arbitrary nested bar groups, a Pac-Man workspace face and additional media effects were not implemented in this pass.
-
-## Liquid glass correction
-
-The first backing was too opaque and its edge model was too shallow. The [source-driven correction](liquid-glass-correction.md) adds curved-surface refraction, local-pixel frost, color dispersion and angle-dependent reflections while preserving the bounded wallpaper source and fallback. It includes the pinned upstream evidence and GPU verification scope.

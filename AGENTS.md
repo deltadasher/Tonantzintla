@@ -1,8 +1,8 @@
 # Working on Tonantzintla
 
 Before implementation, read [the agent design guide](docs/agent-design-guide.md)
-and [architecture](docs/architecture.md). For visual tasks, also read the dated
-[surface audit](docs/visual-audit-1.1.md). Research observations are not automatic
+and [architecture](docs/architecture.md). For visual tasks, also read the
+[design direction](design/direction.md). Research observations are not automatic
 authorization to redesign working surfaces.
 
 ## Non-negotiables
