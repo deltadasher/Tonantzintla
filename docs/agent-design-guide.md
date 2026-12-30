@@ -105,9 +105,7 @@ fallback behavior and measured cost.
 **Verified 2026-10-21:** InstrumentGeometry now feeds the live Ephemeris backing
 and rounded mask with one transition and fixed-size content. The classic backing
 is a native rounded rectangle; Gravity is its optional bounded shader alternative.
-This is not Caelestia's SDF union renderer or a joined curved neck. The standalone
-preview remains useful, but live lifecycle, GPU geometry and fractional scaling
-are separate acceptance checks.
+Check the live surface lifecycle, GPU geometry and fractional scaling separately.
 
 ### Caelestia: requested state versus displayed state
 

@@ -15,7 +15,6 @@ class SurfaceCompileTests(unittest.TestCase):
         qml = project / "src/quickshell"
         sources = sorted((qml / "modules/ephemeris/widgets").glob("**/*Widget.qml"))
         sources += [qml / "modules/aperture/ApertureContents.qml",
-                    qml / "modules/aperture/ApertureFluidBackplane.qml",
                     qml / "modules/ephemeris/SettingsPane.qml",
                     qml / "modules/ephemeris/WidgetQuickSettings.qml",
                     qml / "modules/ephemeris/CursorSettings.qml",
@@ -23,9 +22,7 @@ class SurfaceCompileTests(unittest.TestCase):
                     qml / "components/InstrumentBridge.qml",
                     qml / "components/GravityMaterial.qml",
                     qml / "components/EdgeFluidSurface.qml",
-                    qml / "components/FocusScrim.qml",
-                    qml / "modules/ephemeris/TonantzintlaMorphBackdrop.qml",
-                    qml / "modules/ephemeris/LiveBarPreview.qml"]
+                    qml / "components/FocusScrim.qml"]
         sources += sorted((qml / "modules/aperture/islands").glob("*.qml"))
         sources += [qml / "modules/ephemeris/IslandArrangementEditor.qml"]
         sources += [qml / "modules/ephemeris/widgets/catalog/QuickInstrument.qml",

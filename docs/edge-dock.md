@@ -51,11 +51,6 @@ preferences. This is not a KDE backend or compatibility implementation.
   stable ordering, pin validation, icon overrides and reorder boundaries.
 - `python3 -m unittest discover -s tests -p test_surface_compile.py -q`:
   reusable dock controls compile offscreen.
-- `preview-dock.qml`: isolated still-render harness; set
-  `TONANTZINTLA_DOCK_PREVIEW` to an output PNG path.
-- `preview-dock-check.qml`: invisible Wayland-backed construction test for input
-  depth, all twelve shared drop placements and disabling. Use disposable
-  HOME/XDG config/state directories.
 
 Actual pointer feel, fractional scaling, multi-monitor transitions and application
 launch/focus behavior need host acceptance. The dock is mouse-oriented; keyboard

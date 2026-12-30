@@ -13,7 +13,7 @@ TestCase {
     height: 180
 
     // Real window-scoped shortcut component, with focus owned by siblings as
-    // it is when StudioControl or IslandSettingSwitch receives Tab focus.
+    // it is when a button or switch receives Tab focus.
     ApertureShortcuts { id: shortcuts }
     Column {
         Button { id: first; text: "First control" }

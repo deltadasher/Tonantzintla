@@ -181,8 +181,8 @@ queries actual output scale before confirming or restoring it. No Niri config
 files are edited; persistent mode/scale changes need a separate proven recovery
 design. `OutputSettings.qml` reads display state only while its page exists.
 
-`ApertureContents.qml` is shared by the real bar and its read-only settings
-miniature. The preview must not create a second `PanelWindow` or fake telemetry.
+`ApertureBar.qml` owns the layer-shell window for each output and edge.
+`ApertureContents.qml` lays out the islands inside it.
 
 ## Safe change sequence
 
